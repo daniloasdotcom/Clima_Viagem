@@ -136,6 +136,86 @@ def calcular_match(chuva_mm, temp_max):
     return round((nota_chuva * 0.5) + (nota_temp * 0.5), 1)
 
 
+def classificar_qualidade_dia(match_nota, chuva_mm, temp_max):
+    """Classifica um dia específico de uma cidade em 4 faixas de qualidade para viagem."""
+    if match_nota >= 8.5 and chuva_mm <= 2.5:
+        return "🌟 Excelente"
+    if match_nota >= 7.5 and chuva_mm <= 6.0 and temp_max <= 26.0:
+        return "✅ Bom"
+    if match_nota >= 6.0 and chuva_mm <= 15.0:
+        return "⚠️ Regular"
+    return "❌ Evitar"
+
+
+def classificar_dias_cidade(
+    df_diario,
+    cidade,
+    data_inicio,
+    data_fim,
+    match_min,
+    chuva_max_dia,
+    temp_max_dia,
+    nome_usuario=NOME_USUARIO,
+):
+    """Gera o ranking e a classificação de todos os dias do período para uma cidade específica."""
+    df_c = df_diario[df_diario["Cidade"] == cidade].copy()
+    if df_c.empty:
+        return df_c, ""
+
+    df_c["Match (0-10)"] = df_c.apply(
+        lambda row: calcular_match(row["Chuva (mm)"], row["Temp. Máx (°C)"]), axis=1
+    )
+    df_c["Condição"] = df_c["Chuva (mm)"].apply(classificar_chuva)
+    df_c["Classificação"] = df_c.apply(
+        lambda row: classificar_qualidade_dia(
+            row["Match (0-10)"], row["Chuva (mm)"], row["Temp. Máx (°C)"]
+        ),
+        axis=1,
+    )
+    df_c["Status Radar"] = df_c.apply(
+        lambda row: (
+            "✅ Ideal"
+            if (
+                row["Match (0-10)"] >= match_min
+                and row["Chuva (mm)"] <= chuva_max_dia
+                and row["Temp. Máx (°C)"] <= temp_max_dia
+            )
+            else "🔎 Fora do radar"
+        ),
+        axis=1,
+    )
+
+    df_c = df_c.sort_values(
+        by=["Match (0-10)", "Chuva (mm)", "Temp. Máx (°C)", "Prob. Chuva (%)", "Data"],
+        ascending=[False, True, True, True, True],
+    ).reset_index(drop=True)
+
+    df_c.insert(0, "#", range(1, len(df_c) + 1))
+    df_c["Posição"] = df_c["#"].map(lambda n: f"#{n}")
+
+    melhor = df_c.iloc[0]
+    qtd_excelente = int((df_c["Classificação"] == "🌟 Excelente").sum())
+    qtd_bom = int((df_c["Classificação"] == "✅ Bom").sum())
+    qtd_regular = int((df_c["Classificação"] == "⚠️ Regular").sum())
+    qtd_evitar = int((df_c["Classificação"] == "❌ Evitar").sum())
+
+    periodo_txt = (
+        f"no dia **{data_inicio.strftime('%d/%m/%Y')}**"
+        if data_inicio == data_fim
+        else f"de **{data_inicio.strftime('%d/%m/%Y')}** até **{data_fim.strftime('%d/%m/%Y')}**"
+    )
+
+    resumo = (
+        f"Para **{cidade}** {periodo_txt} ({len(df_c)} dia(s) analisado(s)), "
+        f"o melhor dia é **{melhor['Dia']}** — **{melhor['Classificação']}** "
+        f"(nota **{melhor['Match (0-10)']}/10**, máx **{melhor['Temp. Máx (°C)']}°C**, "
+        f"**{melhor['Chuva (mm)']} mm**, prob. **{melhor['Prob. Chuva (%)']}%**).\n\n"
+        f"**Distribuição dos dias:** 🌟 {qtd_excelente} Excelente(s) • "
+        f"✅ {qtd_bom} Bom(ns) • ⚠️ {qtd_regular} Regular(es) • ❌ {qtd_evitar} Evitar"
+    )
+    return df_c, resumo
+
+
 def gerar_previa_viagem(
     df_diario,
     rotas,
@@ -862,6 +942,156 @@ if len(df_radar_bons) > len(df_top10):
 
 st.divider()
 
+# --- Classificação de Dias por Cidade (Raio-X de um Destino no Período) ---
+st.subheader("📆 Classificação de Dias por Cidade")
+
+cidades_raio_x_opcoes = sorted(df_diario["Cidade"].unique().tolist())
+cidade_padrao_raio_x = (
+    df_top10.iloc[0]["Cidade"]
+    if not df_top10.empty and df_top10.iloc[0]["Cidade"] in cidades_raio_x_opcoes
+    else cidades_raio_x_opcoes[0]
+)
+
+col_sel_cidade, col_ord_dias = st.columns([2, 1])
+cidade_raio_x = col_sel_cidade.selectbox(
+    "Indique a cidade para classificar todos os dias do período:",
+    options=cidades_raio_x_opcoes,
+    index=cidades_raio_x_opcoes.index(cidade_padrao_raio_x),
+    key="select_cidade_raio_x",
+)
+ordem_raio_x = col_ord_dias.radio(
+    "Ordenar tabela por:",
+    options=["Ranking (melhor dia primeiro)", "Calendário (ordem cronológica)"],
+    horizontal=True,
+    key="radio_ordem_raio_x",
+)
+
+df_dias_cidade, resumo_cidade = classificar_dias_cidade(
+    df_diario=df_diario,
+    cidade=cidade_raio_x,
+    data_inicio=data_inicio,
+    data_fim=data_fim,
+    match_min=radar_match_min,
+    chuva_max_dia=radar_chuva_max,
+    temp_max_dia=radar_temp_max,
+    nome_usuario=NOME_USUARIO,
+)
+
+if not df_dias_cidade.empty:
+    rota_rx = rotas[cidade_raio_x]
+    melhor_dia_rx = df_dias_cidade.iloc[0]
+    pior_dia_rx = df_dias_cidade.iloc[-1]
+    media_match_rx = round(df_dias_cidade["Match (0-10)"].mean(), 1)
+
+    st.info(resumo_cidade)
+
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric(
+        "🥇 Melhor dia",
+        melhor_dia_rx["Dia"],
+        f"Nota {melhor_dia_rx['Match (0-10)']}/10 • {melhor_dia_rx['Classificação']}",
+        delta_color="off",
+    )
+    m2.metric(
+        "🔻 Pior dia",
+        pior_dia_rx["Dia"],
+        f"Nota {pior_dia_rx['Match (0-10)']}/10 • {pior_dia_rx['Chuva (mm)']} mm",
+        delta_color="off",
+    )
+    m3.metric(
+        "📊 Média do período",
+        f"Nota {media_match_rx}/10",
+        f"Máx entre {df_dias_cidade['Temp. Máx (°C)'].min()}°C e {df_dias_cidade['Temp. Máx (°C)'].max()}°C",
+        delta_color="off",
+    )
+    m4.metric(
+        "🚗 Trajeto (da saída)",
+        formatar_duracao(rota_rx["tempo_min"]),
+        f"{rota_rx['dist_km']} km",
+        delta_color="off",
+    )
+
+    # Gráfico cronológico de classificação dos dias da cidade
+    df_rx_crono = df_dias_cidade.sort_values(by="Data", ascending=True)
+    ordem_datas_rx = df_rx_crono["Dia"].tolist()
+
+    escala_cores_classif = alt.Scale(
+        domain=["🌟 Excelente", "✅ Bom", "⚠️ Regular", "❌ Evitar"],
+        range=["#27AE60", "#4A90E2", "#F39C12", "#E74C3C"],
+    )
+
+    barras_rx = (
+        alt.Chart(df_rx_crono)
+        .mark_bar(cornerRadiusTopLeft=4, cornerRadiusTopRight=4)
+        .encode(
+            x=alt.X("Dia:N", sort=ordem_datas_rx, title="Dia do período"),
+            y=alt.Y("Match (0-10):Q", title="Nota Match (0-10)", scale=alt.Scale(domain=[0, 10.8])),
+            color=alt.Color("Classificação:N", scale=escala_cores_classif, title="Classificação"),
+            tooltip=[
+                "Posição",
+                "Dia",
+                "Classificação",
+                "Status Radar",
+                "Match (0-10)",
+                "Condição",
+                "Chuva (mm)",
+                "Prob. Chuva (%)",
+                "Temp. Mín (°C)",
+                "Temp. Máx (°C)",
+            ],
+        )
+    )
+
+    rotulos_rx = (
+        alt.Chart(df_rx_crono)
+        .mark_text(dy=-8, fontWeight="bold", fontSize=12)
+        .encode(
+            x=alt.X("Dia:N", sort=ordem_datas_rx),
+            y=alt.Y("Match (0-10):Q"),
+            text="Posição:N",
+            color=alt.Color("Classificação:N", scale=escala_cores_classif, legend=None),
+        )
+    )
+
+    linha_radar_rx = (
+        alt.Chart(
+            pd.DataFrame(
+                {
+                    "y": [radar_match_min],
+                    "Referência": [f"Match mínimo do radar ({radar_match_min:.1f})"],
+                }
+            )
+        )
+        .mark_rule(color="#95A5A6", strokeDash=[6, 4], strokeWidth=2)
+        .encode(y="y:Q", tooltip=["Referência"])
+    )
+
+    st.altair_chart(
+        (barras_rx + rotulos_rx + linha_radar_rx).properties(height=320),
+        use_container_width=True,
+    )
+
+    df_tabela_rx = (
+        df_dias_cidade
+        if ordem_raio_x.startswith("Ranking")
+        else df_rx_crono
+    )
+    colunas_rx = [
+        "#",
+        "Dia",
+        "Classificação",
+        "Status Radar",
+        "Match (0-10)",
+        "Condição",
+        "Chuva (mm)",
+        "Prob. Chuva (%)",
+        "Temp. Mín (°C)",
+        "Temp. Máx (°C)",
+    ]
+    st.dataframe(df_tabela_rx[colunas_rx], use_container_width=True, hide_index=True)
+
+st.divider()
+
 # --- Seletor de visualização (Período completo vs Dia específico) ---
 datas_disponiveis = sorted(df_diario["Data"].unique())
 mapa_opcoes = {"Período completo (acumulado)": "TODOS"}
@@ -1102,6 +1332,7 @@ st.subheader("🛣️ Rota, cidades no caminho e detalhe dia a dia")
 cidade_escolhida = st.selectbox(
     "Escolha um destino para ver o trajeto e a previsão diária:",
     df_exibicao["Cidade"].tolist(),
+    key="select_cidade_rota",
 )
 
 if cidade_escolhida:
